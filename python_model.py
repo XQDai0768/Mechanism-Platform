@@ -2,6 +2,7 @@
 
 import contextlib
 import hashlib
+from io import BytesIO
 import inspect
 import json
 import os
@@ -21,6 +22,8 @@ MAX_ENTRIES = 2048
 
 
 def digest(source):
+    if isinstance(source, bytes):
+        return hashlib.sha256(source).hexdigest()
     if isinstance(source, str):  # Legacy single-file versions in SQLite.
         return hashlib.sha256(source.encode("utf-8")).hexdigest()
     checksum = hashlib.sha256()
@@ -40,6 +43,8 @@ def unsafe_part(part):
 
 def unpack(archive, folder):
     """Only create ordinary files in a new, private directory."""
+    if isinstance(archive, bytes):
+        archive = BytesIO(archive)
     try:
         with ZipFile(archive) as package:
             entries = package.infolist()

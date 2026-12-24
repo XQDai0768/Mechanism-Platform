@@ -1,4 +1,4 @@
-"""Generate examples from a published contract and its synthetic sample only."""
+"""Generate examples from a contract and optional creator-supplied sample."""
 
 from copy import deepcopy
 import json
@@ -58,11 +58,13 @@ $run.output | ConvertTo-Json -Depth 100"""
 
 def build(card, origin):
     url = f"{origin}/api/models/{key_of(card)}/runs"
-    sample = card["sample"]
-    body = {"source": sample["source"], "data": deepcopy(sample["data"])}
+    sample = card.get("sample", {})
+    body = {"source": sample.get("source", ""), "data": deepcopy(sample.get("data", {}))}
     examples = [example(url, body)]
     request = "source 为必填的数据来源（1 至 100 个字符），data 按输入参数组成对象。点分字段表示嵌套对象，选填项可省略。"
     usage = "示例先登录并保留会话，再发起计算。登录过期返回 401，需重新登录。执行示例会创建运行记录。替换样例时请同时更新 source。Python 示例需安装 requests，PowerShell 请使用 7 或以上版本。"
+    if not sample:
+        usage = "此版本未提供样例。请先按参数定义填写 source 和 data，再运行调用模板。"
     upload = ""
     response = [
         "HTTP 201 表示已保存记录。检查 status，ok 时读取 output，error 时读取 error。id 为运行编号，elapsed_ms 为计算耗时。",
@@ -71,6 +73,9 @@ def build(card, origin):
     fields = [f["name"] for f in card["inputs"] if f["type"] in TYPES]
     if fields:
         paths = {}
+        if not sample:
+            examples.clear()
+            paths = {"input:" + name: "" for name in fields}
         for name in fields:
             if lookup(body["data"], name) is None:
                 continue
@@ -88,7 +93,7 @@ def build(card, origin):
     if fields or any(f["type"] in TYPES for f in card["outputs"]):
         response.append("附件信息见 files，按 side 和 field 下载。GET " + url + "/{id}/files/{side}/{field}?download=true")
     return dict(examples=examples, request=request, upload=upload, usage=usage, response=response,
-                expected=json.dumps(sample["expected"], ensure_ascii=False, indent=2))
+                expected=json.dumps(sample["expected"], ensure_ascii=False, indent=2) if "expected" in sample else None)
 
 
 def markdown(card, guide, disabled):
@@ -121,6 +126,6 @@ def markdown(card, guide, disabled):
         sections.extend(["## POST " + item["media"], indent(item["url"], "    "),
                          "### Python", indent(item["python"], "    "),
                          "### PowerShell 7", indent(item["powershell"], "    ")])
-    label = "发布样例" if card.get("composite") else "合成样例"
-    sections.extend([f"## {label}的预期 output", indent(guide["expected"], "    ")])
+    if guide["expected"] is not None:
+        sections.extend(["## 样例预期输出", indent(guide["expected"], "    ")])
     return "\n\n".join(sections) + "\n"

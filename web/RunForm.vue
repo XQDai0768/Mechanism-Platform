@@ -135,7 +135,7 @@ async function calculate() {
           <div class="row">
             <h3>输入参数</h3>
             <button v-if="card.sample" class="link push" type="button" @click="load(card.sample)">
-              <FileInput :size="15"/>{{ card.composite?'填入发布样例':'填入合成样例' }}
+              <FileInput :size="15"/>填入样例
             </button>
           </div>
           <DependencyCheck :text="card.dependencies" auto/>

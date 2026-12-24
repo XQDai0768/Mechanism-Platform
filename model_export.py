@@ -2,7 +2,7 @@
 
 from io import BytesIO
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import shutil
 from tempfile import SpooledTemporaryFile
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
@@ -17,16 +17,12 @@ MAX_DESCRIPTION = 1024 * 1024
 
 
 def package_for(database, card):
-    """Return the original ZIP path, or build a small standalone ZIP in memory."""
-    buffer = BytesIO()
-    scripts = model_store.read_scripts(database, model_store.key_of(card))
-    if not scripts:
-        raise ValueError("缺少算法文件记录。")
-    _, source = scripts[0]
+    source = model_store.read_source(database, model_store.key_of(card))
     if python_model.digest(source) != card["source_sha256"]:
         raise ValueError("算法文件校验失败，请检查原文件。")
-    if isinstance(source, Path):
-        return source
+    if isinstance(source, bytes):
+        return BytesIO(source)
+    buffer = BytesIO()
     with ZipFile(buffer, "w") as package:
         package.writestr("main.py", source)
     buffer.seek(0)

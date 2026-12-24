@@ -1,5 +1,8 @@
 # Track only the platform's source files.
 /*
+/data/
+/models/
+/examples/
 !/.gitignore
 !/.gitattributes
 !/README.md
@@ -14,6 +17,7 @@
 !/evaluation.py
 !/flow_files.py
 !/flow_runtime.py
+!/main.py
 !/model_export.py
 !/model_store.py
 !/python_model.py

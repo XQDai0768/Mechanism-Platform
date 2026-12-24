@@ -31,13 +31,13 @@ export interface Published {
 }
 export function reopen({card,workflow,positions}:Published) {
   const d = emptyDesign()
-  const sample = card.sample!
+  const sample = card.sample
   d.name = card.name
   d.scope = card.scope
   d.base = keyOf(card)
-  d.source = sample.source
+  d.source = sample?.source??''
   d.inputs = card.inputs.map(field=>{
-    const v=isAttachment(field)?'':sample.data[field.name]
+    const v=isAttachment(field)||!sample?'':sample.data[field.name]
     return {...field,value:typeof v==='string'?v:JSON.stringify(v,null,2)}
   })
   for (const spec of workflow.nodes) {

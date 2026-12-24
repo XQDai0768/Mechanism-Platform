@@ -27,8 +27,11 @@ const script = ref<HTMLInputElement>()
 const imported = ref(false)
 const trusted = ref(false)
 const sample = updating ? original?.sample : undefined
+const provideSample = ref(!!sample)
+const sampleSource = ref(sample?.source ?? '')
+const dataset = ref<unknown>(sample?.dataset)
 const sampleInput = ref(sample ? JSON.stringify(sample.data, null, 2) : '')
-const expected = ref(sample ? JSON.stringify(sample.expected, null, 2) : '')
+const expected = ref(sample?.expected ? JSON.stringify(sample.expected, null, 2) : '')
 
 function newField(): Parameter {
   return { name: '', label: '', type: 'number', unit: '', required: true, description: '' }
@@ -84,9 +87,33 @@ async function readDescription() {
     const {card, sample} = await request('/python?preview=true', 'POST', packageForm())
     Object.assign(draft, card, {type: card.type || ''})
     tagText.value = card.tags.join('、')
-    sampleInput.value = JSON.stringify(sample.data, null, 2)
-    expected.value = JSON.stringify(sample.expected, null, 2)
+    provideSample.value = !!sample
+    sampleSource.value = sample?.source ?? ''
+    dataset.value = sample?.dataset
+    sampleInput.value = sample ? JSON.stringify(sample.data, null, 2) : ''
+    expected.value = sample?.expected ? JSON.stringify(sample.expected, null, 2) : ''
     imported.value = true
+  } catch (e) { error.value = message(e) }
+  finally { busy.value = false }
+}
+
+async function importSample(event: Event) {
+  const picker = event.target as HTMLInputElement
+  const file = picker.files?.[0]
+  if (!file) return
+  picker.value = ''
+  busy.value = true
+  error.value = ''
+  try {
+    if (file.size > 1024 * 1024) throw Error('样例 JSON 不能超过 1 MiB')
+    const doc = parseObject(await file.text(), '样例文件')
+    if (!doc.data || Array.isArray(doc.data) || typeof doc.data !== 'object') throw Error('样例必须包含 data 对象')
+    if (doc.expected !== undefined && (!doc.expected || Array.isArray(doc.expected) || typeof doc.expected !== 'object'))
+      throw Error('expected 应为预期输出对象')
+    sampleInput.value = JSON.stringify(doc.data, null, 2)
+    expected.value = doc.expected ? JSON.stringify(doc.expected, null, 2) : ''
+    dataset.value = doc.dataset
+    sampleSource.value = typeof doc.source === 'string' ? doc.source : ''
   } catch (e) { error.value = message(e) }
   finally { busy.value = false }
 }
@@ -96,7 +123,10 @@ async function publish(query: string) {
   body.append('metadata', JSON.stringify({
     card: definition(), revision: editing ? props.entry!.revision : undefined,
     trusted: trusted.value,
-    data: parseObject(sampleInput.value, '样例输入'), expected: parseObject(expected.value, '预期输出'),
+    dataset: provideSample.value ? dataset.value : undefined,
+    sample_source: provideSample.value && sampleSource.value.trim() || undefined,
+    data: provideSample.value ? parseObject(sampleInput.value, '样例输入') : undefined,
+    expected: provideSample.value && expected.value.trim() ? parseObject(expected.value, '预期输出') : undefined,
   }))
   return request('/python' + query, 'POST', body)
 }
@@ -176,11 +206,11 @@ onMounted(async () => {
               <strong>Python ZIP 包</strong>
             </div>
             <small>将 <code>main.py</code> 和所需模块、配置、权重一起压缩为 ZIP，最大 256 MiB。<br>
-              入口函数 <code>evaluate(data, parameters)</code> 返回字典。第三方依赖需提前安装。</small>
+              入口函数 <code>evaluate(data, parameters)</code> 返回字典。第三方依赖需提前安装。<br>原包可供下载，请提前移除不希望共享的文件和数据。</small>
             <input ref="script" type="file" aria-label="ZIP 包" accept=".zip" :required="python" @change="trusted = false; imported = false; error = ''">
             <div v-if="mode === 'create'" class="row">
               <button type="button" class="link" @click="readDescription">读取包内说明</button>
-              <small>{{ imported ? '已填入定义和样例。导入他人的条目请更换标识。' : '从完整导出包填入下方表单，不执行代码。' }}</small>
+              <small>{{ imported ? '已读取包内说明，请核对标识和样例。' : '从完整导出包填入下方表单，不执行代码。' }}</small>
             </div>
           </div>
         </template>
@@ -252,23 +282,34 @@ onMounted(async () => {
             </div>
           </section>
           <section v-if="python" class="sample-check">
-            <h3>样例验证</h3>
-            <small>请使用合成数据。系统将检查输入和输出字段，实际结果与预期一致后才会注册。</small>
-            <small v-if="[...draft.inputs, ...draft.outputs].some(f => ['image','file'].includes(f.type))" class="field-note">
-              图片与文件须选择固定格式。CSV 按 UTF-8 编码、逗号分隔，TXT 和 JSON 使用 UTF-8。样例输入放在包内 samples/，运行时将结果写入 outputs/ 并返回路径。自检会检查扩展名和文件内容，不比对文件内容。
-            </small>
-            <div class="form-grid">
-              <label>样例输入<textarea v-model="sampleInput" rows="4" required spellcheck="false" placeholder="输入字段组成的 JSON 对象"/></label>
-              <label>预期输出<textarea v-model="expected" rows="4" required spellcheck="false" placeholder="输出字段组成的 JSON 对象"/></label>
-            </div>
-            <label class="trust"><input type="checkbox" required v-model="trusted">我已审查并信任整个 ZIP 包。验证会以服务进程的权限执行代码，可访问服务器上的文件和网络。</label>
+            <label class="trust"><input type="checkbox" v-model="provideSample">提供可一键填入的样例（选填）</label>
+            <small v-if="!provideSample">仅检查 ZIP 结构和入口语法，不执行算法。其他用户需自行填写输入。下载原包仍能看到包内文件。</small>
+            <template v-else>
+              <div v-if="dataset" class="row">
+                <small>样例包含批量测试集，将一起共享。</small>
+                <button type="button" class="link" @click="dataset=undefined">移除测试集</button>
+              </div>
+              <small>请提供可共享的数据。填写输入会验证运行，另填预期输出后可自检。也可导入含 data 对象的 JSON 文件，expected 和 source 选填。</small>
+              <div class="form-grid">
+                <label>导入样例 JSON<input type="file" accept=".json,application/json" @change="importSample"></label>
+                <label>样例来源（选填）<input v-model="sampleSource" maxlength="100" placeholder="创作者提供"></label>
+              </div>
+              <small v-if="[...draft.inputs, ...draft.outputs].some(f => ['image','file'].includes(f.type))" class="field-note">
+                图片与文件须选择固定格式。CSV 按 UTF-8 编码、逗号分隔，TXT 和 JSON 使用 UTF-8。样例输入放在包内 samples/，运行时将结果写入 outputs/ 并返回路径。自检会检查扩展名和文件内容，不比对文件内容。
+              </small>
+              <div class="form-grid">
+                <label>样例输入<textarea v-model="sampleInput" rows="4" required spellcheck="false" placeholder="输入字段组成的 JSON 对象"/></label>
+                <label>预期输出（选填）<textarea v-model="expected" rows="4" spellcheck="false" placeholder="输出字段组成的 JSON 对象"/></label>
+              </div>
+            </template>
+            <label class="trust"><input type="checkbox" required v-model="trusted">我已审查并信任整个 ZIP 包。运行会以服务进程的权限执行代码，可访问服务器上的文件和网络。</label>
           </section>
         </template>
       </article>
       <footer>
         <span v-if="error" role="alert">{{ error }}</span>
         <button type="button" :disabled="busy" @click="emit('close')">取消</button>
-        <button class="primary" :disabled="busy">{{ python ? (busy ? '验证中…' : updating ? '验证并发布新版本' : '验证并注册') : (busy ? '保存中…' : '保存') }}</button>
+        <button class="primary" :disabled="busy">{{ python ? (busy ? '验证中…' : updating ? '发布新版本' : provideSample ? '验证并注册' : '确认注册') : (busy ? '保存中…' : '保存') }}</button>
       </footer>
     </form>
   </dialog>

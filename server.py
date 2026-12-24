@@ -2,17 +2,17 @@
 
 from contextlib import closing
 import json
+import os
 from pathlib import Path
-import shutil
 import sqlite3
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, HttpUrl, ValidationError, model_validator
 from starlette.datastructures import UploadFile
@@ -141,6 +141,7 @@ class Publication(BaseModel):
     type: model_store.AlgorithmType
     scope: str = Field(min_length=1, max_length=1000)
     trial: workflow.Request
+    share_sample: bool = Field(default=False, strict=True)
     positions: dict[str, designs.Point] = Field(max_length=66)
     inputs: list[Parameter] = Field(max_length=100)
     trusted: Literal[True]
@@ -193,8 +194,10 @@ class PythonUpload(BaseModel):
     card: ModelCard
     revision: str | None = None
     filename: str = Field(pattern=r'(?i)^[^/\\:\x00-\x1f]+\.zip$', max_length=200)
-    data: dict
-    expected: dict
+    data: dict | None = None
+    expected: dict | None = None
+    sample_source: Name = "创作者提供"
+    dataset: evaluation.Dataset | None = None
     trusted: bool = Field(strict=True)
 
 
@@ -225,7 +228,7 @@ def execute_run(database, registered, registry, key, body, files=None, *, actor=
 
 
 def publish_python(database, upload, registered, registry, archive, *, username=None, owner=None,
-                   composite_source=None, expected_files=None):
+                   composite_source=None, expected_files=None, share_sample=True, validation_files=None):
     if not composite_source:
         require_formats(upload.card)
     card = upload.card.model_dump(exclude_none=True)
@@ -236,67 +239,71 @@ def publish_python(database, upload, registered, registry, archive, *, username=
         raise model_store.Conflict("已绑定的算法不能覆盖，请新建版本。")
     if model_store.revision_of(database, key) != upload.revision:
         raise model_store.Conflict("版本已存在或已变更，请刷新目录后重试。")
-    try:
-        data = copy_object(upload.data)
-        expected = copy_object(upload.expected)
-        catalog.check_fields(card["inputs"], data)
-        catalog.check_fields(card["outputs"], expected)
-    except (ValueError, RecursionError) as exc:
-        raise HTTPException(422, f"请检查样例字段 · {exc}") from exc
+    source = archive.read(python_model.MAX_UPLOAD + 1)
+    if len(source) > python_model.MAX_UPLOAD:
+        raise HTTPException(413, "程序包不能超过 256 MiB。")
+    metadata = dict(python_file=upload.filename, source_sha256=python_model.digest(source), package=True)
+    if composite_source:
+        metadata["composite"] = True
+    report = files = None
+    if upload.data is None:
+        if upload.expected is not None or upload.dataset is not None:
+            raise HTTPException(422, "提供预期输出或测试集时请同时填写样例输入。")
+        # No example means no execution. Check the package structure and entry syntax.
+        try:
+            with TemporaryDirectory() as folder:
+                entry = python_model.unpack(source, Path(folder)) / "main.py"
+                compile(entry.read_bytes(), "main.py", "exec")
+        except (ValueError, SyntaxError, RecursionError, OverflowError, OSError) as exc:
+            raise HTTPException(422, f"请检查 ZIP 和 main.py · {exc}") from exc
+    else:
+        try:
+            data = copy_object(upload.data)
+            catalog.check_fields(card["inputs"], data)
+            sample = dict(source=composite_source or upload.sample_source, data=data)
+            if upload.dataset:
+                if upload.expected is None:
+                    raise ValueError("提供测试集时请同时填写预期输出。")
+                sample["dataset"] = upload.dataset.model_dump(exclude_defaults=True)
+            if upload.expected is not None:
+                sample["expected"] = copy_object(upload.expected)
+                catalog.check_fields(card["outputs"], sample["expected"])
+        except (ValueError, RecursionError) as exc:
+            raise HTTPException(422, f"请检查样例字段 · {exc}") from exc
+        bound = card | metadata | {"sample": sample}
+        candidate = Registry()
+        candidate.register(key, catalog.script_operation(bound, package=source))
+        files = catalog.files_for(bound)
+        if validation_files:
+            files.attachments.update(validation_files.attachments)
+        report = catalog.check_sample(candidate, key, sample, files)
+        if report["status"] != "ok":
+            raise HTTPException(422, "样例运行失败 · " + report["steps"][0]["error"])
+        if report.get("matches_expected") is False:
+            actual = json.dumps(report["output"], ensure_ascii=False)
+            raise HTTPException(422, "样例与预期不符，实际输出为 " + actual[:500])
+        for field, expected in (expected_files or {}).items():
+            if files.attachments.get(("output", field)) != expected:
+                raise HTTPException(422, f"组合包输出文件与画布试运行内容不一致 · {field}")
+        if share_sample:
+            metadata["sample"] = sample
+        else:
+            report = files = None
 
-    sample = dict(source=composite_source or "synthetic:upload", data=data, expected=expected)
-    folder = database.parent / "packages"
-    folder.mkdir(exist_ok=True)
-    # Use a generated name. Only the display name comes from the browser.
-    target = NamedTemporaryFile(dir=folder, suffix=".zip", delete=False)
-    path = Path(target.name)
-    try:
-        with target:
-            shutil.copyfileobj(archive, target, length=1024 * 1024)
-        metadata = dict(python_file=upload.filename, source_sha256=python_model.digest(path),
-                        sample=sample, package=True)
-        if composite_source:
-            metadata["composite"] = True
-        operation, record = validate_and_save(database, card, upload.revision, path, metadata, username, owner, expected_files)
-    except Exception:
-        path.unlink(missing_ok=True)
-        raise
-
+    record = model_store.publish(database, card, upload.revision, source, metadata, report, files,
+                                 username=username, owner=owner)
     registered[key] = card | metadata
-    registry.register(key, operation)
+    registry.register(key, catalog.script_operation(registered[key], database))
     return {"key": key, "run": record}
 
 
-def validate_and_save(database, card, revision, path, metadata, username, owner, expected_files=None):
-    key = model_store.key_of(card)
-    bound = card | metadata
-    operation = catalog.script_operation(bound, path)
-    candidate = Registry()
-    candidate.register(key, operation)
-    files = catalog.files_for(bound)
-    report = catalog.check_sample(candidate, key, metadata["sample"], files)
-    if report["status"] != "ok":
-        raise HTTPException(422, "样例运行失败 · " + report["steps"][0]["error"])
-    if not report["matches_expected"]:
-        actual = json.dumps(report["output"], ensure_ascii=False)
-        raise HTTPException(422, "样例与预期不符，实际输出为 " + actual[:500])
-
-    if expected_files:
-        for field, expected in expected_files.items():
-            if files.attachments.get(("output", field)) != expected:
-                raise HTTPException(422, f"组合包输出文件与画布试运行内容不一致 · {field}")
-
-    record = model_store.publish(database, card, revision, path.name, metadata, report, files, username=username, owner=owner)
-    return operation, record
-
-
 def create_app(database=model_store.DEFAULT_DB):
+    model_store.initialize(database)
     registered, registry = catalog.registered_models(database)
     contracts = {}
     for key, original in registered.items():
         data = {k: original[k] for k in ModelCard.model_fields if k in original}
         contracts[key] = ModelCard.model_validate(data)
-    model_store.initialize(database, [m.model_dump(exclude_none=True) for m in contracts.values()])
 
     accounts.initialize(database)
     app = FastAPI(title="智能机理库", openapi_url=None, dependencies=[Depends(accounts.require_user)])
@@ -312,7 +319,10 @@ def create_app(database=model_store.DEFAULT_DB):
     def entries():
         return catalog.catalog_rows(database, registered)
 
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+    hosts = ["localhost", "127.0.0.1", "testserver"]
+    if os.environ.get("MECHANISM_HOST"):
+        hosts.append(os.environ["MECHANISM_HOST"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 
     @app.middleware("http")
     async def same_origin(request: Request, call_next):
@@ -429,11 +439,12 @@ def create_app(database=model_store.DEFAULT_DB):
                                       expected=result["output"], trusted=True)
                 with TemporaryDirectory() as folder:
                     path = Path(folder) / "composite.zip"
-                    designs.build(path, database, trial, body.positions, result["plan"], cards, operations, frozen, inputs, external)
+                    designs.build(path, database, trial, body.positions, result["plan"], cards, operations, frozen, inputs, external if body.share_sample else None)
                     with path.open("rb") as archive:
                         saved = publish_python(database, upload, registered, registry, archive,
                                                username=username, owner=owner, composite_source=trial.source,
-                                               expected_files=result.get("files"))
+                                               expected_files=result.get("files"), share_sample=body.share_sample,
+                                               validation_files=None if body.share_sample else external)
         except (model_store.Conflict, model_store.Forbidden):
             raise
         except ValidationError as exc:
@@ -541,8 +552,6 @@ def create_app(database=model_store.DEFAULT_DB):
         require_bound(key)
         try:
             source = model_export.package_for(database, card)
-            if kind == "package" and isinstance(source, Path):
-                return FileResponse(source, media_type="application/zip", headers=headers)
             stream = model_export.export_zip(source, card) if kind == "export" else source
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -574,9 +583,11 @@ def create_app(database=model_store.DEFAULT_DB):
                     card = model_store.upgrade_card(model_export.read_description(package.file))
                     definition = ModelCard.model_validate({k: card[k] for k in ModelCard.model_fields if k in card})
                     sample = card.get("sample")
-                    if not isinstance(sample, dict) or not all(isinstance(sample.get(k), dict) for k in ("data", "expected")):
-                        raise ValueError("包内缺少样例输入或预期输出。")
-                    return {"card": definition.model_dump(exclude_none=True), "sample": copy_object(sample)}
+                    if sample is not None and (not isinstance(sample, dict)
+                            or not isinstance(sample.get("data"), dict)
+                            or not isinstance(sample.get("expected", {}), dict)):
+                        raise ValueError("包内样例格式无效。")
+                    return {"card": definition.model_dump(exclude_none=True), "sample": copy_object(sample) if sample else None}
                 except ValidationError as exc:
                     raise RequestValidationError(exc.errors()) from exc
                 except (ValueError, RecursionError) as exc:
@@ -694,7 +705,9 @@ def create_app(database=model_store.DEFAULT_DB):
     async def sample(key: str, request: Request):
         require_bound(key)
         model_store.require_active(database, key)
-        example = registered[key]["sample"]
+        example = registered[key].get("sample", {})
+        if "expected" not in example:
+            raise HTTPException(422, "此版本没有可自检的样例与预期输出。")
         files = catalog.files_for(registered[key])
         report = catalog.check_sample(registry, key, example, files)
         record = model_store.save_run(database, key, example["data"], report, files,

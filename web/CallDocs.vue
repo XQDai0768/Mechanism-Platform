@@ -12,7 +12,7 @@ interface Example {
 }
 interface Guide {
   examples: Example[]
-  expected: string
+  expected: string | null
   request: string
   upload: string
   usage: string
@@ -63,11 +63,11 @@ async function copy(code: string) {
         <strong>POST</strong><code>{{ example.url }}</code>
         <small>{{ example.media }}</small>
       </div>
-      <p>{{ index ? guide.upload : guide.request }}</p>
+      <p>{{ example.media==='multipart/form-data' ? guide.upload : guide.request }}</p>
       <div class="row code-actions">
         <div class="method">
           <button v-for="(title, key) in languages" :key="key" :aria-pressed="key === language" @click="language = key">
-            {{ key === 'body' && index ? 'metadata' : title }}
+            {{ key === 'body' && example.media==='multipart/form-data' ? 'metadata' : title }}
           </button>
         </div>
         <button class="link push" @click="copy(example[language])">
@@ -79,8 +79,8 @@ async function copy(code: string) {
       <small>{{ guide.usage }}</small>
       <h3>响应与错误处理</h3>
       <p v-for="note in guide.response" :key="note">{{ note }}</p>
-      <details>
-        <summary>{{ entry.card.composite?'发布样例':'合成样例' }}的预期输出 · output</summary>
+      <details v-if="guide.expected">
+        <summary>样例预期输出 · output</summary>
         <pre>{{ guide.expected }}</pre>
       </details>
     </template>

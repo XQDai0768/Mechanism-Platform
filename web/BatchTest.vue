@@ -33,7 +33,7 @@ async function loadFile(input?: File) {
     if (input.size > 2 * 1024 * 1024) throw new Error('JSON 文件最大 2 MiB')
     const data = JSON.parse(await input.text())
     if (typeof data?.source !== 'string' || !data.source.trim() || !Array.isArray(data.cases) || !data.cases.length)
-      throw new Error('数据集需要 source 来源和非空 cases 数组，请参考模板')
+      throw new Error('数据集需要 source 来源和非空 cases 数组，请检查测试集格式')
     if (data.cases.length > 500) throw new Error('单批最多 500 条样本，请拆分数据集')
     dataset.value = data
     file.value = input
@@ -87,8 +87,8 @@ onMounted(async () => {
     <fieldset v-if="entry.executable" :disabled="busy">
       <div class="row">
         <h3>测试数据集</h3>
-        <button class="link push" @click="sample(false)">载入合成示例</button>
-        <button class="link" @click="sample(true)"><Download :size="15"/>下载模板</button>
+        <button v-if="entry.card.sample?.expected" class="link push" @click="sample(false)">载入样例</button>
+        <button v-if="entry.card.sample?.expected" class="link" @click="sample(true)"><Download :size="15"/>下载模板</button>
       </div>
       <div class="form-grid">
         <label :class="{wide: !acceptsFiles}">导入 JSON · 最多 500 条
@@ -100,7 +100,7 @@ onMounted(async () => {
       </div>
       <details>
         <summary>数据集格式与评价规则</summary>
-        <p>source 填写数据来源。cases 每条包含唯一 id、输入 data 和真实结果 expected。field 留空比对完整输出，指定时只比对该输出字段。positive 列出正类值，例如 ["wrong","missing"]。没有正样本时不计算查全率。</p>
+        <p>source 填写数据来源。cases 每条包含唯一 id、输入 data 和真实结果 expected。field 留空比对完整输出，指定时只比对该输出字段。positive 列出正类值。没有正样本时不计算查全率。</p>
         <p>数组输出可用 item_key 指定位置标识，用 item_label 指定判定字段，expected 按位置给出真实类别。按编号对齐，缺少的预测记为错误。</p>
         <p v-if="acceptsFiles">附件通过每条样本的 files 指定，如 {"photo":"工件01.png"}。请从 data 移除该字段，选择对应文件。对比时所有版本共享一套附件，单件最大 16 MiB，每批合计 128 MiB。</p>
         <p>每次执行会保存运行记录和附件，批次完成后另存评价报告。请使用脱敏数据。</p>

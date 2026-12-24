@@ -186,7 +186,7 @@ onMounted(() => {
             </label>
             <small class="wide">{{ inputs.find(f => f.name === input)?.description || '请核对字段含义和单位，类型相同不一定能直接使用。' }}</small>
             <label v-if="props.run && choice?.to.sample" class="wide row">
-              <input v-model="useSample" type="checkbox">用目标条目的合成样例补充其他参数
+              <input v-model="useSample" type="checkbox">用目标条目的样例补充其他参数
             </label>
             <label v-if="perRow" class="wide">写入第几行的 {{ output }} 列
               <input v-model.number="row" type="number" min="1" step="1">

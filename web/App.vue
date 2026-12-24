@@ -170,7 +170,7 @@ async function changed(key: string, published = false) {
   mode.value = undefined
   await refresh()
   select(key)
-  notify(published ? '样例验证通过，已注册' : '已保存')
+  notify(published ? '已注册' : '已保存')
 }
 watch(() => props.user.nickname, (name, previous) => {
   if (application.value === previous) application.value = name

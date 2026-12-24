@@ -21,15 +21,18 @@ def registered_models(database=None):
     registry = Registry()
     cards = {}
     if database and database.exists():
-        for card, source in model_store.read_scripts(database):
+        for card in model_store.read_scripts(database):
             key = model_store.key_of(card)
-            registry.register(key, script_operation(card, source))
+            registry.register(key, script_operation(card, database))
             cards[key] = card
     return cards, registry
 
 
-def script_operation(card, source):
+def script_operation(card, database=None, *, package=None):
+    key = model_store.key_of(card)
+
     def evaluate(data, parameters, *, files=None):
+        source = package if package is not None else model_store.read_source(database, key)
         if python_model.digest(source) != card["source_sha256"]:
             raise ValueError("算法文件校验失败，已停止运行。")
         check_fields(card["inputs"], data)
@@ -107,7 +110,8 @@ def same_value(actual, expected):
 
 def check_sample(registry, key, sample, files=None):
     report = run_model(registry, key, sample["source"], sample["data"], files)
-    report["matches_expected"] = report["status"] == "ok" and same_value(report["output"], sample["expected"])
+    if "expected" in sample:
+        report["matches_expected"] = report["status"] == "ok" and same_value(report["output"], sample["expected"])
     return report
 
 
@@ -153,7 +157,9 @@ def main(argv=None, *, database=model_store.DEFAULT_DB):
         return 2
     try:
         if args.command == "sample":
-            report = check_sample(registry, args.model, card["sample"])
+            if "expected" not in card.get("sample", {}):
+                raise ValueError("此版本没有可自检的样例与预期输出。")
+            report = check_sample(registry, args.model, card["sample"], files_for(card))
             success = report["matches_expected"]
         else:
             request = json.loads(args.input.read_text(encoding="utf-8"))

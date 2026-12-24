@@ -16,7 +16,8 @@ const emit = defineEmits<{ design:[key:string], open: [mode: Mode], select: [key
 const transfer = ref<{ run?: Run }>()
 const {card, bound, executable, deleted, disabled, can_manage} = props.entry
 const runTab = card.kind + '运行'
-const tabs = ['参数定义', '样例数据']
+const tabs = ['参数定义']
+if (card.sample) tabs.push('样例数据')
 if (!deleted && bound) tabs.push('调用文档')
 if (!deleted) tabs.push(can_manage ? '版本管理' : '版本列表')
 tabs.push('元数据')
@@ -30,9 +31,9 @@ const confirm = ref<HTMLDialogElement>()
 const downloads = ref<HTMLDialogElement>()
 const downloadError = ref('')
 const formats = [
-  {kind: 'export', label: '导出完整版本', icon: PackageOpen, hint: 'ZIP · 代码包、当前说明、参数和样例，可重新入库'},
+  {kind: 'export', label: '导出完整版本', icon: PackageOpen, hint: 'ZIP · 代码包、当前说明、参数及已提供的样例'},
   {kind: 'package', label: '下载' + card.kind + '包', icon: FileArchive, hint: card.package ? 'ZIP · 原始上传文件，保留源码、配置和权重' : 'ZIP · Python 入口、源码及配套文件'},
-  {kind: 'description', label: '导出' + card.kind + '说明', icon: FileJson, hint: 'JSON · 基本信息及输入输出定义' + (bound ? '、样例和预期结果' : '')},
+  {kind: 'description', label: '导出' + card.kind + '说明', icon: FileJson, hint: 'JSON · 基本信息及输入输出定义' + (card.sample ? '、样例' : '')},
 ].filter(item => bound || item.kind === 'description')
 const busy = ref(false)
 const error = ref('')
@@ -126,7 +127,7 @@ async function changeState(action: Action) {
       <small>恢复后{{ disabled ? '仍为停用状态' : bound ? '可以运行' : '仅登记信息' }}</small>
     </div>
     <div v-else class="actions">
-      <button v-if="executable" :disabled="busy" @click="checkSample"><Play :size="15"/>{{ busy ? '运行中…' : '样例自检' }}</button>
+      <button v-if="executable && card.sample?.expected" :disabled="busy" @click="checkSample"><Play :size="15"/>{{ busy ? '运行中…' : '样例自检' }}</button>
       <button v-if="disabled && can_manage" class="primary" :disabled="busy" @click="changeState('enable')">启用版本</button>
       <button v-if="card.composite && can_manage" @click="emit('design',keyOf(card))"><PencilLine :size="15"/>编辑设计</button>
       <button v-else-if="bound && can_manage && canUpload" @click="emit('open', 'update')"><Upload :size="15"/>更新{{ card.kind }}</button>
@@ -172,14 +173,14 @@ async function changeState(action: Action) {
         <template v-if="card.sample">
           <div v-if="report?.matches_expected" class="passed" role="status"><CheckCircle2 :size="18"/>自检通过，计算结果与预期一致</div>
           <div v-else-if="report" class="error" role="alert">自检未通过 {{ report.steps[report.steps.length-1]?.error || '输出与预期不符' }}</div>
-          <small>{{ card.composite?'发布样例':'合成样例' }}　{{ card.sample.source }}</small>
+          <small>样例来源 · {{ card.sample.source }}</small>
           <div class="examples">
             <section>
               <h3>输入数据</h3>
               <pre>{{ JSON.stringify(card.sample.data, null, 2) }}</pre>
               <RunFiles v-if="report" :card="card" :run="report" side="input"/>
             </section>
-            <section><h3>预期输出</h3><pre>{{ JSON.stringify(card.sample.expected, null, 2) }}</pre></section>
+            <section v-if="card.sample.expected"><h3>预期输出</h3><pre>{{ JSON.stringify(card.sample.expected, null, 2) }}</pre></section>
           </div>
           <template v-if="report">
             <h3>实际输出</h3>
@@ -187,7 +188,7 @@ async function changeState(action: Action) {
             <pre>{{ JSON.stringify(report.output, null, 2) }}</pre>
           </template>
         </template>
-        <p v-else>{{ deleted || !can_manage || !canUpload ? '此版本未绑定样例。' : '在“编辑信息”中选择“上传 ZIP 包”，通过样例验证后即可运行。' }}</p>
+
       </template>
       <template v-else-if="tab === '版本管理' || tab === '版本列表'">
         <div v-if="bound && can_manage" class="manage-version">

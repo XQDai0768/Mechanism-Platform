@@ -96,7 +96,11 @@ async def read_form(form):
 
 
 def template(card):
-    sample = card["sample"]
+    sample = card.get("sample", {})
+    if "dataset" in sample:
+        return deepcopy(sample["dataset"])
+    if "expected" not in sample:
+        raise ValueError("此版本没有评价样例，请导入测试数据集。")
     field = ""
     expected = sample["expected"]
     if any(f["type"] in TYPES for f in card["outputs"]):

@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+import hashlib
 from pathlib import Path
 import sqlite3
 from typing import Literal, get_args
@@ -100,7 +101,7 @@ def encode(card):
     return json.dumps(card, ensure_ascii=False, allow_nan=False)
 
 
-def initialize(path, seeds):
+def initialize(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("""
@@ -154,15 +155,19 @@ def initialize(path, seeds):
         db.execute("""
             CREATE TABLE IF NOT EXISTS python_models (
                 model_key TEXT PRIMARY KEY REFERENCES models(model_key),
-                source TEXT NOT NULL,
+                source BLOB NOT NULL,
                 metadata TEXT NOT NULL
             )
         """)
-        for card in seeds:
-            db.execute("""
-                INSERT INTO models(model_key, description, revision) VALUES (?, ?, ?)
-                ON CONFLICT(model_key) DO NOTHING
-            """, (key_of(card), encode(card), uuid4().hex))
+        # Import older installations that kept ZIP files beside SQLite.
+        for key, source, meta in db.execute(
+                "SELECT model_key,source,metadata FROM python_models WHERE typeof(source)='text'").fetchall():
+            metadata = json.loads(meta)
+            if metadata.get("package"):
+                content = (path.parent / "packages" / Path(source).name).read_bytes()
+                if hashlib.sha256(content).hexdigest() != metadata["source_sha256"]:
+                    raise ValueError(f"{key} 的原程序包校验失败，已取消迁移。")
+                db.execute("UPDATE python_models SET source=? WHERE model_key=?", (content, key))
 
 
 def read_all(path):
@@ -265,22 +270,21 @@ def change(path, key, revision, card, *, username=None, owner=None):
             raise Conflict("该版本已被修改或移除，请刷新目录后重试。")
 
 
-def read_scripts(path, key=None):
+def read_scripts(path):
+    """Read contracts only. Fetch the package on demand, never the entire library."""
     with closing(sqlite3.connect(path)) as db:
-        # A CLI user may still have a catalog created before Python uploads.
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'python_models'").fetchone():
-            return []
-        rows = db.execute("""
-            SELECT description, source, metadata FROM models JOIN python_models USING(model_key)
-            WHERE (? IS NULL OR model_key = ?)
-        """, (key, key))
-        scripts = []
-        for card, source, meta in rows:
-            bound = upgrade_card(json.loads(card)) | json.loads(meta)
-            if bound.get("package"):
-                source = path.parent / "packages" / Path(source).name
-            scripts.append((bound, source))
-        return scripts
+        return [upgrade_card(json.loads(card)) | json.loads(meta)
+                for card, meta in db.execute("""
+                    SELECT description, metadata FROM models JOIN python_models USING(model_key)
+                """)]
+
+
+def read_source(path, key):
+    with closing(sqlite3.connect(path)) as db:
+        row = db.execute("SELECT source FROM python_models WHERE model_key=?", (key,)).fetchone()
+    if not row:
+        raise ValueError("缺少算法文件记录。")
+    return row[0]
 
 
 def publish(path, card, revision, source, metadata, report, files=None, *, username=None, owner=None):
@@ -293,7 +297,8 @@ def publish(path, card, revision, source, metadata, report, files=None, *, usern
             db.execute("INSERT INTO python_models VALUES (?, ?, ?)", (key, source, encode(metadata)))
         except sqlite3.IntegrityError as exc:
             raise Conflict("已绑定的算法不能覆盖，请新建版本。") from exc
-        return write_run(db, key, metadata["sample"]["data"], report, files, username, "入库验证")
+        if report is not None:
+            return write_run(db, key, metadata["sample"]["data"], report, files, username, "入库验证")
 
 
 def log_activity(db, actor, action, target="", ok=True):

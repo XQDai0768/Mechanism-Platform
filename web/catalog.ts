@@ -67,7 +67,7 @@ export interface Card {
   documentation_url?: string
   inputs: Parameter[]
   outputs: Parameter[]
-  sample?: { source: string; data: Record<string, unknown>; expected: object }
+  sample?: { source: string; data: Record<string, unknown>; expected?: object; dataset?: object }
   dependencies?: string
   upstream_version?: string
   source_sha256?: string

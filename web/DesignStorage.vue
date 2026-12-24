@@ -26,6 +26,7 @@ const name=ref('')
 const category=ref('')
 const scope=ref('')
 const trusted=ref(false)
+const shareSample=ref(false)
 const trial=ref<Trial>()
 
 const autosave=ref<boolean>()
@@ -169,6 +170,7 @@ async function publish(body:Trial) {
   scope.value=props.design.scope
   owner.value=props.user.username
   trusted.value=false
+  shareSample.value=false
   error.value=''
   form.value?.showModal()
   if (props.user.admin && !original) {
@@ -189,7 +191,7 @@ async function submit() {
     trial.value.workflow.name=name.value
     const {key}=await workflowRequest('publish','?'+params,trial.value,d,props.uploads,{
       id:id.value||undefined, version:version.value, type:category.value, scope:scope.value,
-      positions, trusted:trusted.value,
+      positions, trusted:trusted.value, share_sample:shareSample.value,
     })
     form.value?.close()
     emit('published',key)
@@ -273,9 +275,10 @@ defineExpose({publish,save})
           </select><input v-else readonly :value="original?.applications[0]||user.nickname"></label>
           <label class="wide">功能说明<textarea v-model.trim="scope" rows="3" required maxlength="1000" placeholder="说明需要什么输入、适用场景和返回结果"/></label>
         </div>
-        <p v-if="design.inputs.some(isAttachment)" class="hint">所选测试文件将作为样例写入组合包，其他用户可下载。请使用脱敏文件。</p>
+        <label class="trust"><input type="checkbox" v-model="shareSample">将本次测试输入和结果作为共享样例</label>
+        <p v-if="shareSample" class="hint">测试数据和输入附件将随版本发布，请确认已脱敏。</p>
         <label class="trust"><input type="checkbox" v-model="trusted" required>
-          我信任这些节点，并确认测试数据可以作为共享样例。发布时将分别执行原流程和独立包，对比输出。</label>
+          我信任这些节点。发布时将分别执行原流程和独立包，对比输出。</label>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
       </article>
       <footer><button type="button" :disabled="busy" @click="form?.close()">取消</button>

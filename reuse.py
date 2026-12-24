@@ -58,7 +58,7 @@ def combine(row, incoming, preview):
 
 def fill_row(target, binding, output, value, base, preview):
     # Array columns are not declared fields. Require a matching column in the target example.
-    sample = run_files.lookup(target["sample"]["data"], binding.input)
+    sample = run_files.lookup(target.get("sample", {}).get("data", {}), binding.input)
     example = sample[0] if isinstance(sample, list) and sample else None
     column = binding.output
     if (binding.merge_by or output["type"] not in ("number", "integer", "string", "boolean", "object")
